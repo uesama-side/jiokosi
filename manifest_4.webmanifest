@@ -1,0 +1,16 @@
+{
+  "name": "聞こえるメモ",
+  "short_name": "聞こえるメモ",
+  "description": "話す声をそのまま文字にして、録音もできるアプリ",
+  "lang": "ja",
+  "start_url": "./kikoeru-memo.html",
+  "scope": "./",
+  "display": "browser",
+  "background_color": "#fffdf5",
+  "theme_color": "#fffdf5",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
