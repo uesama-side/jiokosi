@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>聞こえるメモ（文字起こし＆録音）</title>
+<style>
+  :root{
+    --bg:#fffdf5; --fg:#111; --sub:#666; --card:#fff; --line:#d9d3c0;
+    --rec:#d32f2f; --save:#1b7a3a; --clear:#555; --blue:#1565c0;
+    --fs:34px;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);
+    font-family:-apple-system,"Hiragino Sans","Yu Gothic",Meiryo,sans-serif;
+    padding:12px 12px calc(40px + env(safe-area-inset-bottom));}
+  h1{font-size:20px;margin:4px 0 10px}
+  .status{font-size:18px;font-weight:bold;padding:8px 12px;border-radius:10px;
+    background:#eee;margin-bottom:10px;display:flex;align-items:center;gap:8px}
+  .status.rec{background:#ffe3e3;color:#b71c1c}
+  .dot{width:14px;height:14px;border-radius:50%;background:#999}
+  .rec .dot{background:var(--rec);animation:blink 1s infinite}
+  @keyframes blink{50%{opacity:.25}}
+  .msg{background:#fff3cd;border:2px solid #e0b100;border-radius:10px;padding:10px;
+    font-size:16px;margin-bottom:10px;display:none;line-height:1.6}
+  #screen{background:var(--card);border:3px solid var(--fg);border-radius:14px;
+    min-height:42vh;max-height:55vh;overflow-y:auto;padding:14px;
+    font-size:var(--fs);line-height:1.6;white-space:pre-wrap;word-break:break-all}
+  #screen .interim{color:#8a8a8a}
+  #screen .placeholder{color:#aaa;font-size:22px}
+  .row{display:flex;gap:10px;margin-top:12px;flex-wrap:wrap}
+  button{font-size:22px;font-weight:bold;border:none;border-radius:14px;
+    padding:18px 14px;color:#fff;cursor:pointer;flex:1;min-width:120px}
+  button:disabled{opacity:.35;cursor:not-allowed}
+  #recBtn{background:var(--rec);flex:2 1 100%;font-size:28px;padding:24px}
+  #recBtn.on{background:#222}
+  #saveBtn{background:var(--save)}
+  #clearBtn{background:var(--clear)}
+  .fsrow button{background:var(--blue);font-size:20px;padding:10px;flex:0 0 auto;min-width:80px}
+  .fsrow{display:flex;gap:8px;align-items:center;margin-top:10px;font-size:16px}
+  h2{font-size:20px;margin:28px 0 8px}
+  .item{background:var(--card);border:2px solid var(--line);border-radius:12px;
+    padding:12px;margin-bottom:12px}
+  .item .date{font-size:16px;color:var(--sub);margin-bottom:6px}
+  .item .text{font-size:22px;line-height:1.6;white-space:pre-wrap;word-break:break-all;margin-bottom:8px}
+  .item audio{width:100%;margin-bottom:8px}
+  .item .ops{display:flex;gap:8px;flex-wrap:wrap}
+  .item .ops button{font-size:16px;padding:10px 12px;min-width:0;flex:1}
+  .b-dl{background:var(--blue)} .b-del{background:#b71c1c}
+  .empty{color:var(--sub);font-size:18px}
+  .note{font-size:14px;color:var(--sub);margin-top:24px;line-height:1.6}
+</style>
+</head>
+<body>
+<h1>🎙 聞こえるメモ</h1>
+
+<div id="status" class="status"><span class="dot"></span><span id="statusText">待機中</span></div>
+<div id="msg" class="msg"></div>
+
+<div id="screen"><span class="placeholder">「録音＆文字起こし 開始」を押して話しかけると、ここに文字が出ます。</span></div>
+
+<div class="fsrow">
+  <span>文字の大きさ：</span>
+  <button id="fsMinus" aria-label="小さく">A−</button>
+  <button id="fsPlus" aria-label="大きく">A＋</button>
+</div>
+
+<div class="row">
+  <button id="recBtn">● 録音＆文字起こし 開始</button>
+  <button id="saveBtn" disabled>💾 保存</button>
+  <button id="clearBtn" disabled>🗑 消去</button>
+</div>
+
+<h2>保存したメモ</h2>
+<div id="list"><div class="empty">まだ保存したメモはありません。</div></div>
+
+<p class="note">
+  ※ 音声認識はお使いのブラウザ（Chrome / Safari）の機能を使います。インターネット接続が必要で、認識のために音声がブラウザの提供元のサーバーに送られることがあります。<br>
+  ※ 保存したメモは、この端末のこのブラウザの中にだけ保存されます。ブラウザのデータを消すと一緒に消えます。大事なものは「文字を保存」「音声を保存」でファイルにしておくと安心です。
+</p>
+
+<script>
+(() => {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const $ = id => document.getElementById(id);
+  const screenEl = $('screen'), statusEl = $('status'), statusText = $('statusText'),
+        msgEl = $('msg'), recBtn = $('recBtn'), saveBtn = $('saveBtn'), clearBtn = $('clearBtn'),
+        listEl = $('list');
+
+  let recognition = null, recorder = null, stream = null, wakeLock = null;
+  let chunks = [], finalText = '', interimText = '';
+  let audioBlob = null, audioMime = '', startedAt = 0, duration = 0;
+  let running = false;
+
+  /* ---------- 表示 ---------- */
+  function showMsg(t){ msgEl.textContent = t; msgEl.style.display = t ? 'block' : 'none'; }
+  function esc(s){ return s.replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
+  function render(){
+    if(!finalText && !interimText){
+      screenEl.innerHTML = '<span class="placeholder">「録音＆文字起こし 開始」を押して話しかけると、ここに文字が出ます。</span>';
+    } else {
+      screenEl.innerHTML = esc(finalText) + '<span class="interim">' + esc(interimText) + '</span>';
+      screenEl.scrollTop = screenEl.scrollHeight;
+    }
+    const has = !!(finalText || interimText || audioBlob || chunks.length);
+    saveBtn.disabled = !has;
+    clearBtn.disabled = !has;
+  }
+  function setState(on){
+    statusEl.classList.toggle('rec', on);
+    statusText.textContent = on ? '録音中・文字起こし中…' : (finalText || audioBlob ? '停止中（保存か消去を選べます）' : '待機中');
+    recBtn.classList.toggle('on', on);
+    recBtn.textContent = on ? '■ 停止' : '● 録音＆文字起こし 開始';
+  }
+
+  /* ---------- 文字の大きさ ---------- */
+  let fs = Number(localStorage.getItem('kk_fs')) || 34;
+  function applyFs(){ document.documentElement.style.setProperty('--fs', fs + 'px'); localStorage.setItem('kk_fs', fs); }
+  $('fsPlus').onclick = () => { fs = Math.min(80, fs + 4); applyFs(); };
+  $('fsMinus').onclick = () => { fs = Math.max(18, fs - 4); applyFs(); };
+  applyFs();
+
+  /* ---------- 画面スリープ防止 ---------- */
+  async function lockScreen(){ try{ if(navigator.wakeLock) wakeLock = await navigator.wakeLock.request('screen'); }catch(e){} }
+  function unlockScreen(){ try{ wakeLock && wakeLock.release(); }catch(e){} wakeLock = null; }
+
+  /* ---------- 録音＆文字起こし ---------- */
+  function pickMime(){
+    const c = ['audio/webm;codecs=opus','audio/webm','audio/mp4','audio/ogg;codecs=opus'];
+    for(const m of c){ if(window.MediaRecorder && MediaRecorder.isTypeSupported(m)) return m; }
+    return '';
+  }
+
+  async function start(){
+    if(running) return;
+    if(!SR) showMsg('このブラウザは音声の文字起こしに対応していません。Android は Chrome、iPhone は Safari でお試しください（録音だけは動きます）。');
+    else showMsg('');
+
+    // 新しい録音を始めるとき、前のものが残っていたら確認
+    if((finalText || audioBlob) && !confirm('保存していない内容があります。消して新しく始めますか？')) return;
+    finalText = ''; interimText = ''; chunks = []; audioBlob = null; duration = 0;
+
+    // 録音（失敗しても文字起こしは続ける）
+    try{
+      stream = await navigator.mediaDevices.getUserMedia({audio:true});
+      const mime = pickMime();
+      recorder = new MediaRecorder(stream, mime ? {mimeType:mime} : undefined);
+      audioMime = recorder.mimeType || mime || 'audio/webm';
+      recorder.ondataavailable = e => { if(e.data && e.data.size) chunks.push(e.data); };
+      recorder.start(1000);
+    }catch(err){
+      recorder = null; stream = null;
+      showMsg('マイクが使えませんでした。ブラウザのマイク許可を確認してください。（' + (err.name || 'error') + '）');
+      if(!SR) return;
+    }
+
+    // 文字起こし
+    if(SR){
+      recognition = new SR();
+      recognition.lang = 'ja-JP';
+      recognition.continuous = true;
+      recognition.interimResults = true;
+      recognition.onresult = e => {
+        let interim = '';
+        for(let i = e.resultIndex; i < e.results.length; i++){
+          const t = e.results[i][0].transcript;
+          if(e.results[i].isFinal) finalText += t + '\n';
+          else interim += t;
+        }
+        interimText = interim;
+        render();
+      };
+      recognition.onerror = e => {
+        if(e.error === 'not-allowed' || e.error === 'service-not-allowed'){
+          showMsg('マイクの使用が許可されていません。ブラウザの設定で許可してください。');
+          running = false;
+        } else if(e.error === 'audio-capture'){
+          showMsg('マイクが見つかりません。');
+        } else if(e.error === 'network'){
+          showMsg('ネットワークに接続できません。文字起こしにはインターネットが必要です。');
+        }
+        // no-speech / aborted は無視（自動で再開）
+      };
+      recognition.onend = () => {
+        // 認識は一定時間で自動終了することがあるため、録音中なら再開
+        if(running){ try{ recognition.start(); }catch(e){} }
+      };
+      try{ recognition.start(); }catch(e){}
+    }
+
+    running = true;
+    startedAt = Date.now();
+    lockScreen();
+    setState(true);
+    render();
+  }
+
+  function stop(){
+    return new Promise(resolve => {
+      if(!running){ resolve(); return; }
+      running = false;
+      duration = Math.round((Date.now() - startedAt) / 1000);
+      try{ recognition && recognition.stop(); }catch(e){}
+      const finish = () => {
+        if(stream){ stream.getTracks().forEach(t => t.stop()); stream = null; }
+        if(chunks.length) audioBlob = new Blob(chunks, {type: audioMime});
+        interimText = interimText; // 途中の文字もそのまま残す
+        if(interimText){ finalText += interimText + '\n'; interimText = ''; }
+        unlockScreen();
+        setState(false);
+        render();
+        resolve();
+      };
+      if(recorder && recorder.state !== 'inactive'){
+        recorder.onstop = finish;
+        try{ recorder.stop(); }catch(e){ finish(); }
+      } else finish();
+    });
+  }
+
+  recBtn.onclick = () => running ? stop() : start();
+
+  /* ---------- 消去 ---------- */
+  clearBtn.onclick = async () => {
+    if(!confirm('今の録音と文字を消します。よろしいですか？')) return;
+    await stop();
+    finalText = ''; interimText = ''; chunks = []; audioBlob = null; duration = 0;
+    showMsg('');
+    setState(false);
+    render();
+  };
+
+  /* ---------- 保存（IndexedDB） ---------- */
+  let db;
+  function openDB(){
+    return new Promise((res, rej) => {
+      const r = indexedDB.open('kikoeru-memo', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('memos', {keyPath:'id', autoIncrement:true});
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    });
+  }
+  const tx = (mode) => db.transaction('memos', mode).objectStore('memos');
+  const allMemos = () => new Promise((res, rej) => { const q = tx('readonly').getAll(); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); });
+  const addMemo = (m) => new Promise((res, rej) => { const q = tx('readwrite').add(m); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); });
+  const delMemo = (id) => new Promise((res, rej) => { const q = tx('readwrite').delete(id); q.onsuccess = () => res(); q.onerror = () => rej(q.error); });
+
+  saveBtn.onclick = async () => {
+    await stop();
+    const text = finalText.trim();
+    if(!text && !audioBlob){ showMsg('保存する内容がありません。'); return; }
+    try{
+      await addMemo({created: Date.now(), text, audio: audioBlob, mime: audioMime, duration});
+    }catch(e){
+      showMsg('保存に失敗しました。端末の空き容量を確認してください。');
+      return;
+    }
+    finalText = ''; interimText = ''; chunks = []; audioBlob = null; duration = 0;
+    showMsg('保存しました。');
+    setTimeout(() => { if(msgEl.textContent === '保存しました。') showMsg(''); }, 2500);
+    setState(false);
+    render();
+    loadList();
+  };
+
+  /* ---------- 一覧 ---------- */
+  const urls = [];
+  function fmtDate(ts){
+    const d = new Date(ts), p = n => String(n).padStart(2,'0');
+    return `${d.getFullYear()}/${p(d.getMonth()+1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  }
+  function fmtDur(s){ return s >= 60 ? `${Math.floor(s/60)}分${s%60}秒` : `${s}秒`; }
+  function download(blob, name){
+    const a = document.createElement('a');
+    const u = URL.createObjectURL(blob);
+    a.href = u; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(u), 3000);
+  }
+  function stamp(ts){
+    const d = new Date(ts), p = n => String(n).padStart(2,'0');
+    return `${d.getFullYear()}${p(d.getMonth()+1)}${p(d.getDate())}_${p(d.getHours())}${p(d.getMinutes())}`;
+  }
+  function extOf(mime){ return /mp4/.test(mime) ? 'm4a' : /ogg/.test(mime) ? 'ogg' : 'webm'; }
+
+  async function loadList(){
+    urls.forEach(u => URL.revokeObjectURL(u)); urls.length = 0;
+    const memos = (await allMemos()).sort((a,b) => b.created - a.created);
+    listEl.innerHTML = '';
+    if(!memos.length){ listEl.innerHTML = '<div class="empty">まだ保存したメモはありません。</div>'; return; }
+    for(const m of memos){
+      const div = document.createElement('div'); div.className = 'item';
+      let audioHtml = '';
+      if(m.audio){
+        const u = URL.createObjectURL(m.audio); urls.push(u);
+        audioHtml = `<audio controls preload="none" src="${u}"></audio>`;
+      }
+      div.innerHTML =
+        `<div class="date">${fmtDate(m.created)}${m.duration ? '（' + fmtDur(m.duration) + '）' : ''}</div>` +
+        `<div class="text">${esc(m.text || '（文字なし）')}</div>` + audioHtml +
+        `<div class="ops">
+           ${m.text ? '<button class="b-dl" data-a="txt">文字を保存</button>' : ''}
+           ${m.audio ? '<button class="b-dl" data-a="aud">音声を保存</button>' : ''}
+           <button class="b-del" data-a="del">削除</button>
+         </div>`;
+      div.querySelector('.ops').addEventListener('click', async e => {
+        const a = e.target.dataset.a; if(!a) return;
+        if(a === 'txt') download(new Blob([m.text], {type:'text/plain;charset=utf-8'}), `メモ_${stamp(m.created)}.txt`);
+        if(a === 'aud') download(m.audio, `録音_${stamp(m.created)}.${extOf(m.mime || '')}`);
+        if(a === 'del' && confirm('このメモを削除します。よろしいですか？')){ await delMemo(m.id); loadList(); }
+      });
+      listEl.appendChild(div);
+    }
+  }
+
+  window.addEventListener('beforeunload', e => {
+    if(running || finalText || audioBlob){ e.preventDefault(); e.returnValue = ''; }
+  });
+
+  openDB().then(d => { db = d; loadList(); }).catch(() => {
+    showMsg('この環境では保存機能が使えません（プライベートブラウズなど）。');
+    saveBtn.disabled = true;
+  });
+  setState(false);
+  render();
+})();
+</script>
+</body>
+</html>
