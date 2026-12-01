@@ -3,6 +3,8 @@
   "short_name": "聞こえるメモ",
   "description": "話す声をそのまま文字にして、録音もできるアプリ",
   "lang": "ja",
+  "start_url": "./",
+  "scope": "./",
   "display": "browser",
   "background_color": "#fffdf5",
   "theme_color": "#fffdf5",
